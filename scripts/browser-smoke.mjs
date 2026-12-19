@@ -727,7 +727,8 @@ try {
     await options.evaluate(port => { globalThis.smokeReconnect = chrome.runtime.sendMessage({ type: 'connect', port }); }, bridge.port);
     await until(() => worker.evaluate(() => globalThis.smokeConnection.pending), 'Reconnect did not reach the delayed settings read');
     await options.getByRole('button', { name: 'Disconnect', exact: true }).click();
-    assert.equal(await worker.evaluate(async () => (await chrome.storage.local.get('bridgeSettings')).bridgeSettings.enabled), false);
+    await until(() => worker.evaluate(async () => (await chrome.storage.local.get('bridgeSettings')).bridgeSettings.enabled === false),
+      'Disconnect did not persist while reconnect was pending');
     await worker.evaluate(() => globalThis.smokeConnection.release());
     const staleResult = await options.evaluate(() => globalThis.smokeReconnect);
     assert.equal(staleResult.ok, true);

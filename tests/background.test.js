@@ -136,6 +136,18 @@ describe('extension connection lifecycle', () => {
       // Explicit Disconnect persists off and suppresses further retries.
       expect(await send({ type: 'disconnect' })).toMatchObject({ ok: true, value: { state: 'disconnected', mode: 'off' } });
       expect(settings).toMatchObject({ enabled: false, mode: 'off' });
+
+      // Disconnect must be able to cancel a user-initiated pairing while the host is still busy.
+      let finishPairing;
+      sendNativeMessage.mockImplementationOnce(() => new Promise(resolve => { finishPairing = resolve; }));
+      const reconnect = send({ type: 'connect.auto' });
+      await vi.waitFor(() => expect(finishPairing).toBeTypeOf('function'));
+      const stopping = send({ type: 'disconnect' });
+      await vi.waitFor(() => expect(settings).toMatchObject({ enabled: false, mode: 'off' }));
+      expect(await stopping).toMatchObject({ ok: true, value: { state: 'disconnected' } });
+      finishPairing({ status: 'ready', port: 43188, ticket });
+      expect(await reconnect).toMatchObject({ ok: true, value: { state: 'disconnected', mode: 'off' } });
+      expect(sockets).toHaveLength(1);
     } finally {
       vi.doUnmock('../extension/build-config.js');
       vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules();
