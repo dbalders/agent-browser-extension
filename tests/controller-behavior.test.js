@@ -49,7 +49,7 @@ it('splits owned tabs before regrouping when a released group member belongs to 
   expect(groups.get(tabs.get(second.tabId).groupId)).toMatchObject({ title: 'First task only', color: 'purple', collapsed: false });
 });
 
-it('supports immediate session.stop for addressed, targeted, or all sessions and evicts idle stopped sessions at the 256 cap', async () => {
+it('supports immediate session.stop for addressed, targeted, or all sessions and retains stopped tombstones without blocking new sessions', async () => {
   const tabs = new Map();
   const chrome = {
     tabs: { query: async () => [...tabs.values()], remove: async () => {} },
@@ -72,11 +72,13 @@ it('supports immediate session.stop for addressed, targeted, or all sessions and
   await expect(run('control', 'session.stop', { all: true })).resolves.toEqual({ stopped: true });
   expect(controller.state.sessions.s2.stopped).toBe(true);
 
-  // Reaching 256 retained stopped sessions evicts the oldest idle stopped record instead of failing permanently.
+  // Stopped tombstones are never silently forgotten even past 256 stops, while new sessions still start.
   for (let i = 0; i < 260; i++) {
     const id = `stopped-${i}`;
     await run(id, 'session.start', { name: `Task ${i}` });
     await run(id, 'session.stop', {});
   }
   await expect(run('fresh-after-260', 'session.start', { name: 'Fresh' })).resolves.toMatchObject({ sessionId: 'fresh-after-260' });
+  expect(controller.state.sessions['stopped-0']?.stopped).toBe(true);
+  await expect(run('stopped-0', 'session.start', { name: 'Retry' })).rejects.toMatchObject({ code: 'SESSION_STOPPED' });
 });
