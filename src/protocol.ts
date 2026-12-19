@@ -1,7 +1,7 @@
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 43187;
 export const OPERATIONS = [
-  "status", "access.status", "session.start", "session.end", "session.list", "tabs.list", "tabs.open",
+  "status", "access.status", "session.start", "session.end", "session.stop", "session.list", "tabs.list", "tabs.open",
   "tabs.claim", "tabs.activity", "tabs.release", "tabs.close", "tabs.mark", "tabs.show", "tabs.navigate",
   "groups.update", "page.frames", "page.snapshot", "page.click", "page.hover", "page.drag", "page.select", "page.type", "page.history", "page.fill", "page.press", "page.scroll",
   "page.profile", "page.performance", "page.inspect", "page.read", "page.check", "page.console", "page.network", "page.emulate", "page.evaluate", "page.screenshot", "page.wait", "page.upload", "page.dialog",
@@ -29,6 +29,8 @@ export interface BrowserHello {
   version: number;
   browser: string;
   profile?: string;
+  ticket?: string;
+  token?: string;
 }
 export interface BrowserConnection {
   port: number;

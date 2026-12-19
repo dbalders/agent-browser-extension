@@ -52,6 +52,17 @@ export class BrowserController {
       if (!session.ended || session.stopped || busy.has(id)) continue;
       delete this.state.sessions[id]; retired.add(id);
     }
+    const keys = Object.keys(this.state.sessions);
+    if (keys.length >= 256) {
+      const evictableStopped = keys
+        .filter(id => this.state.sessions[id]?.stopped && !busy.has(id))
+        .sort((a, b) => (this.state.sessions[a]?.startedAt || 0) - (this.state.sessions[b]?.startedAt || 0));
+      let remaining = keys.length;
+      for (const id of evictableStopped) {
+        if (remaining < 256) break;
+        delete this.state.sessions[id]; retired.add(id); remaining--;
+      }
+    }
     for (const [id, record] of Object.entries(this.state.downloads)) if (retired.has(record.sessionId)) delete this.state.downloads[id];
   }
   session(id) {
@@ -286,6 +297,17 @@ export class BrowserController {
     if (command.deadlineMs !== undefined && (typeof command.deadlineMs !== 'number' || !Number.isFinite(command.deadlineMs))) fail('INVALID_COMMAND', 'deadlineMs must be a finite timestamp.');
     const generation = this.generation;
     const { sessionId, operation, args } = command;
+    if (operation === 'session.stop') {
+      this.current(generation); this.deadline(command.deadlineMs);
+      if (args.all !== undefined && typeof args.all !== 'boolean') fail('INVALID_ARGUMENT', 'all must be a boolean.');
+      if (args.sessionId !== undefined && (typeof args.sessionId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(args.sessionId) || ['__proto__', 'prototype', 'constructor'].includes(args.sessionId))) {
+        fail('INVALID_ARGUMENT', 'sessionId must be a valid session identifier.');
+      }
+      if (args.all === true && args.sessionId !== undefined) fail('INVALID_ARGUMENT', 'Specify either all or sessionId, not both.');
+      const target = args.all === true ? undefined : (args.sessionId ?? sessionId);
+      await this.stop(target);
+      return { stopped: true };
+    }
     const barrier = ['session.start', 'session.end', 'groups.update'].includes(operation);
     const observation = ['status', 'session.list'].includes(operation);
     const tabOperation = operation.startsWith('page.') || (operation.startsWith('tabs.') && !['tabs.list', 'tabs.open'].includes(operation));

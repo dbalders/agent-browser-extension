@@ -66,4 +66,79 @@ describe('extension connection lifecycle', () => {
       vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules();
     }
   });
+
+  it('auto-pairs via Native Messaging with a single-use ticket, handles 4409 busy without fast retries, and respects Disconnect', async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    vi.doMock('../extension/build-config.js', () => ({
+      DISPLAY_NAME: 'Companion Browser',
+      DEFAULT_PORT: 43188,
+      BRAND_COLOR: '#123456',
+      NATIVE_HOST_NAME: 'org.example.companion.browser',
+    }));
+    let settings;
+    let messageListener;
+    const ticket = 't'.repeat(43);
+    const sendNativeMessage = vi.fn(async () => ({ version: 1, type: 'pair', status: 'ready', port: 43188, ticket, expiresInMs: 30000 }));
+    const event = () => ({ addListener: vi.fn() });
+    const chrome = {
+      storage: {
+        session: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) },
+        local: {
+          get: vi.fn(async key => (key === 'bridgeSettings' && settings ? { bridgeSettings: { ...settings } } : {})),
+          set: vi.fn(async value => { if (value.bridgeSettings) settings = { ...value.bridgeSettings }; }),
+        },
+      },
+      runtime: {
+        id: 'a'.repeat(32), getURL: file => `chrome-extension://${'a'.repeat(32)}/${file}`,
+        onMessage: { addListener: listener => { messageListener = listener; } },
+        onInstalled: event(), onStartup: event(),
+        sendNativeMessage,
+      },
+      action: { setBadgeText: vi.fn(async () => {}), setBadgeBackgroundColor: vi.fn(async () => {}) },
+      alarms: { create: vi.fn(async () => {}), onAlarm: event() },
+      tabs: { onCreated: event(), onRemoved: event(), onUpdated: event() },
+      debugger: { onEvent: event(), onDetach: event() },
+      webNavigation: { onCreatedNavigationTarget: event() },
+      downloads: { onCreated: event() },
+    };
+    const sockets = [];
+    class Socket {
+      static OPEN = 1; static CONNECTING = 0;
+      constructor(url) { this.url = url; this.readyState = Socket.CONNECTING; this.sent = []; sockets.push(this); }
+      send(data) { this.sent.push(JSON.parse(data)); }
+      close(code) { this.readyState = 3; this.onclose?.({ code }); }
+      open() { this.readyState = Socket.OPEN; this.onopen(); }
+    }
+    const send = message => new Promise(resolve => messageListener(message, { id: chrome.runtime.id, url: chrome.runtime.getURL('popup.html') }, resolve));
+    vi.stubGlobal('chrome', chrome);
+    vi.stubGlobal('WebSocket', Socket);
+    try {
+      await import('../extension/background.js');
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      expect(sendNativeMessage).toHaveBeenCalledWith('org.example.companion.browser', { version: 1, type: 'pair' });
+      expect(sockets[0].url).toBe('ws://127.0.0.1:43188/extension');
+      sockets[0].open();
+      expect(sockets[0].sent[0]).toEqual({ type: 'hello', version: 1, browser: 'Chrome', ticket });
+      // Still connecting until hello_ack confirms ticket authentication.
+      expect(await send({ type: 'status' })).toMatchObject({ ok: true, value: { state: 'connecting', mode: 'auto', nativePairing: true } });
+      await sockets[0].onmessage({ data: JSON.stringify({ type: 'hello_ack', version: 1 }) });
+      expect(await send({ type: 'status' })).toMatchObject({ ok: true, value: { state: 'connected', port: 43188, mode: 'auto' } });
+      // Ticket is never persisted to extension storage.
+      expect(JSON.stringify(settings ?? {})).not.toContain(ticket);
+
+      // Multi-profile conflict (4409) transitions to busy and avoids 5s retry storms.
+      sockets[0].close(4409);
+      expect(await send({ type: 'status' })).toMatchObject({ ok: true, value: { state: 'busy' } });
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(sendNativeMessage).toHaveBeenCalledTimes(1);
+
+      // Explicit Disconnect persists off and suppresses further retries.
+      expect(await send({ type: 'disconnect' })).toMatchObject({ ok: true, value: { state: 'disconnected', mode: 'off' } });
+      expect(settings).toMatchObject({ enabled: false, mode: 'off' });
+    } finally {
+      vi.doUnmock('../extension/build-config.js');
+      vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules();
+    }
+  });
 });
