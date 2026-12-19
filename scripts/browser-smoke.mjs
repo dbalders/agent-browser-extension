@@ -201,7 +201,28 @@ try {
   const userTab = (await call('tabs.list')).tabs.find(t => t.url === `${url}?user`);
   assert.ok(userTab, 'Existing tab discovered without picker');
   await assert.rejects(call('tabs.claim', { tabId: userTab.tabId }), e => e.code === 'SITE_ACCESS_REQUIRED');
-  await options.locator('#access-requests').getByRole('button', { name: 'Allow for this task', exact: true }).click();
+  // Check the actual popup before Playwright can scroll a button into view for us.
+  const approvalPopup = await context.newPage();
+  await approvalPopup.setViewportSize({ width: 360, height: 400 });
+  await approvalPopup.goto(`chrome-extension://${extensionId}/popup.html`);
+  const pending = approvalPopup.locator('#access-requests');
+  const approve = pending.getByRole('button', { name: 'Allow for this task', exact: true });
+  await approve.waitFor();
+  for (const item of [pending.getByText(new URL(url).origin, { exact: true }), approve, pending.getByRole('button', { name: /block/i })]) {
+    assert.ok(await item.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return scrollY === 0 && rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth;
+    }), 'The exact site and both decisions must fit in the initial popup viewport');
+  }
+  assert.match(await pending.innerText(), /Smoke task/);
+  assert.equal(await pending.getByText('Always allow', { exact: true }).isVisible(), false);
+  await approvalPopup.keyboard.press('Tab');
+  assert.ok(await approve.evaluate(button => button === document.activeElement), 'Task approval should be the first tab stop');
+  await approve.click();
+  await approve.waitFor({ state: 'detached' });
+  await approvalPopup.getByRole('status').filter({ hasText: 'Access allowed for this task' }).waitFor();
+  await approvalPopup.close();
+  console.log('PASS: first-screen popup decision with task-only approval and no scrolling');
   const claimed = await call('tabs.claim', { tabId: userTab.tabId });
   assert.equal(claimed.indicatorVisible, true, claimed.indicatorWarning);
   await until(async () => await userPage.title() === '🤖 Browser smoke fixture', 'Claim marker missing');
@@ -473,6 +494,8 @@ try {
   console.log('PASS: post-attachment console/errors, network status and completion, secret redaction, diagnostic pagination and clearing');
 
   await assert.rejects(call('page.profile', { tabId, action: 'start' }), error => error.code === 'SITE_ACCESS_REQUIRED');
+  await options.locator('#access-requests').getByText('Allow debugging?', { exact: true }).waitFor();
+  await options.locator('#access-requests summary').click();
   await options.locator('#access-requests').getByRole('button', { name: 'Always allow', exact: true }).click();
   const inspected = await call('page.inspect', { tabId, selector: '#profile-work', properties: ['display', 'color'] });
   assert.ok(JSON.stringify(inspected).includes('rgb(12, 34, 56)'), JSON.stringify(inspected));
