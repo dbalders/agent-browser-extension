@@ -199,12 +199,15 @@ describe('extension session ownership and lifecycle', () => {
     expect(await f.execute('a', 'downloads.list')).toEqual([]);
   });
 
-  it('bounds tab discovery and allows queries to find tabs beyond the first page', async () => {
+  it('bounds tab discovery and allows queries or ownedOnly to find tabs beyond the first page', async () => {
     const f = fixture(); await f.start();
     for (let id = 2; id <= 200; id++) f.tabs.set(id, { id, windowId: 10, url: `https://example.test/${id}`, title: id === 200 ? 'Needle project' : 'Long title '.repeat(200) });
+    await f.execute('a', 'tabs.claim', { tabId: 200 });
     const listing = await f.execute('a', 'tabs.list');
     expect(listing.truncated).toBe(true); expect(listing.total).toBe(200); expect(new TextEncoder().encode(JSON.stringify(listing)).length).toBeLessThan(80000);
     expect(await f.execute('a', 'tabs.list', { query: 'needle' })).toMatchObject({ tabs: [{ tabId: 200 }], total: 1, truncated: false });
+    expect(await f.execute('a', 'tabs.list', { ownedOnly: true })).toMatchObject({ tabs: [{ tabId: 200, ownerSessionId: 'a' }], total: 1, truncated: false });
+    await expect(f.execute('a', 'tabs.list', { ownedOnly: 'yes' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
   it('does not expose unrelated or ambiguously attributed downloads', async () => {
     const f = fixture(); await f.start(); await f.controller.downloaded({ id: 10, referrer: 'https://example.test/account' });
