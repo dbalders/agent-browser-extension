@@ -187,11 +187,21 @@ describe('website access enforcement', () => {
       if (item) prompted.resolve(item);
       return true;
     });
-    const running = f.execute('a', operation, { tabId: 1, action: 'status', selector: 'body' }, { deadlineMs: Date.now() + 10000 });
+    const performance = operation === 'page.performance';
+    const args = performance ? { tabId: 1, action: 'status' } : { tabId: 1, selector: 'body' };
+    const dispatch = performance ? vi.spyOn(f.pages.debugging, 'performance') : vi.spyOn(f.pages, 'call');
+    const running = f.execute('a', operation, args, { deadlineMs: Date.now() + 10000 });
     const request = await Promise.race([prompted.promise, running]);
     expect(request.capability).toBe('debug');
-    await host.change({ action: 'decide', decision: 'deny', requestId: request.requestId });
-    await expect(running).rejects.toMatchObject({ code: 'SITE_ACCESS_DENIED' });
+    expect(dispatch).not.toHaveBeenCalled();
+    await host.change({ action: 'decide', decision: performance ? 'once' : 'deny', requestId: request.requestId });
+    if (performance) {
+      await expect(running).resolves.toMatchObject({ state: 'idle' });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(running).rejects.toMatchObject({ code: 'SITE_ACCESS_DENIED' });
+      expect(dispatch).not.toHaveBeenCalled();
+    }
   });
   it('requires separate debugging approval including same-renderer child origins', async () => {
     const f = fixture(); await f.own(); f.child(); await f.allow('https://child.test'); await f.discover();
