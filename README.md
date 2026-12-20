@@ -137,6 +137,7 @@ See [branded builds for forks](docs/branding.md) for the settings, PowerShell co
 - Frame pointer actions support nested and positively scaled frames. Rotated, skewed, flipped or perspective-transformed frames fail safely. Selectors do not traverse closed shadow roots.
 - Drag uses pointer events for controls such as sliders and resize handles; native HTML5 drag-and-drop behavior is not guaranteed. Full-page captures have size limits; use viewport captures and scrolling for large pages.
 - Popup attribution uses a bounded window around an agent action. Delayed or uncorrelated popups remain unowned and are not closed by task cleanup. Chrome may briefly show a popup before focus is restored.
+- In companion-managed builds, a random local installation ID lets the verified desktop app distinguish Chrome restarts from profile switches during cleanup. It contains no account information and is never sent to websites.
 - One connected Chrome profile per bridge. Separate profiles need separate bridges, ports and configuration directories.
 - The bridge and Chrome must run on the same machine. A remote agent server does not automatically control Chrome on the user's client computer.
 - Browser restarts clear extension session ownership; bridge reconnects preserve it while Chrome remains running. Force-killed agent processes can leave tasks requiring Stop.

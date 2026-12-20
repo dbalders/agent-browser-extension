@@ -17,6 +17,7 @@ Requested tool results are returned to your connected agent. Its host applicatio
 ## Local storage and retention
 
 - Chrome local extension storage holds bridge connection settings, the connection credential, and saved website permissions. These settings are not stored with Chrome's sync storage API.
+- Companion-managed builds also store a random installation ID locally. The verified local companion uses it to distinguish a browser restart from a different profile during task cleanup. It contains no Chrome account information.
 - Task ownership uses Chrome session storage. Task grants and diagnostic captures are temporary; browser restarts clear session ownership. Diagnostic buffers are bounded and captures are discarded when the relevant document changes or the tab detaches.
 - The bridge keeps its credential in `~/.agent-browser-extension/connection.json`, or the directory you specify. It persists across restarts so pairing continues to work. POSIX directory/file modes are restricted to 700/600; Windows relies on your account's filesystem permissions.
 - Agent transcripts, screenshots saved by a client, exported diagnostics, downloaded files and uploaded source files are controlled by their respective applications and filesystem locations. Ending a browser task does not delete those copies.

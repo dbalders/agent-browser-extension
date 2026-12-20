@@ -123,11 +123,16 @@ describe('extension connection lifecycle', () => {
       if (approvalApp) {
         const { hostProof } = await import('../extension/host-access.js');
         await vi.waitFor(() => expect(sockets[0].sent[0]?.type).toBe('host.hello'));
+        expect(sockets[0].sent[0]).not.toHaveProperty('profileId');
         const { nonce } = sockets[0].sent[0];
         const serverNonce = crypto.randomUUID();
         const proof = await hostProof(ticket, 'desktop', nonce, serverNonce);
         await sockets[0].onmessage({ data: JSON.stringify({ type: 'host.challenge', nonce: serverNonce, proof }) });
         expect(sockets[0].sent.at(-1)).toMatchObject({ type: 'hello', proof: await hostProof(ticket, 'extension', nonce, serverNonce) });
+        const { profileId } = sockets[0].sent.at(-1);
+        expect(profileId).toMatch(/^[0-9a-f-]{36}$/);
+        expect(chrome.storage.local.set).toHaveBeenCalledWith({ hostProfileId: profileId });
+        expect(JSON.stringify(await send({ type: 'status' }))).not.toContain(profileId);
         expect(JSON.stringify(sockets[0].sent)).not.toContain(ticket);
       } else expect(sockets[0].sent[0]).toEqual({ type: 'hello', version: 1, browser: 'Chrome', ticket });
       // Still connecting until hello_ack confirms ticket authentication.
