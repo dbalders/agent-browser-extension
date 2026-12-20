@@ -214,7 +214,19 @@ export function installAccessControl(controller, pages, access) {
       check();
       if (operation === 'tabs.open' && result?.tabId !== undefined) {
         initialNavigation.set(result.tabId, canonical(args.url));
-        await controller.safeTab(result.tabId); check(); checkTop(result.tabId, id);
+        // Chrome can briefly expose neither URL while a new background tab
+        // commits its first document. Only re-read that same tab. Never issue
+        // a second create or substitute the requested origin for a real URL.
+        for (let attempt = 0; ; attempt++) {
+          check(); controller.owned(id, result.tabId);
+          try { await controller.safeTab(result.tabId); break; }
+          catch (error) {
+            if (error.code !== 'INVALID_ARGUMENT') throw error;
+            if (attempt >= 20) fail('TAB_NOT_READY', 'The tab was created but its URL is not available yet. Inspect the existing task tabs before continuing. Do not open another tab.');
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+        }
+        check(); controller.owned(id, result.tabId); checkTop(result.tabId, id);
       }
       return result;
     } finally { if (tabId !== undefined) active.delete(tabId); tokens.delete(token); }
@@ -232,7 +244,13 @@ export function installAccessControl(controller, pages, access) {
     check(); if (detaching.has(tabId)) { await detaching.get(tabId); check(); }
     // Frame selection may first require discovery, which is safe with the main
     // site's grant. All content CDP calls below are checked independently.
-    if (stateFor(tabId)?.frames.size || operation === 'page.profile') contentCheck();
+    if (stateFor(tabId)?.frames.size || operation === 'page.profile') {
+      try { contentCheck(); } catch (error) {
+        if (!error.request || !access.waitForDecision) throw error;
+        await access.waitForDecision(error, operationState?.deadlineMs);
+        check(); contentCheck();
+      }
+    }
     const result = await original.pageExecute(tabId, operation, args, check);
     check(); contentCheck(); return result;
   };

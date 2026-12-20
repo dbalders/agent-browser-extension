@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BrowserController } from '../extension/controller.js';
 import { PageAdapter } from '../extension/pages.js';
+import { installHostAccess } from '../extension/host-access.js';
 import { WebsiteAccess } from '../extension/access.js';
 import { installAccessControl } from '../extension/access-control.js';
 
@@ -60,6 +61,33 @@ describe('website access enforcement', () => {
     await expect(f.execute('a', 'tabs.claim', { tabId: 1 })).resolves.toMatchObject({ tabId: 1 });
     await expect(f.execute('a', 'tabs.open', { url: 'https://main.test/new' })).resolves.toMatchObject({ tabId: 2 });
   });
+  it('waits for a desktop decision before opening exactly one background tab, including a transient empty Chrome URL', async () => {
+    const f = fixture(); await f.start();
+    f.access.approvalApp = 'Desktop';
+    const prompted = deferred();
+    const host = installHostAccess(f.controller, f.access, message => {
+      const [item] = JSON.parse(message).state.pending;
+      if (item) prompted.resolve(item);
+      return true;
+    });
+    const first = f.execute('a', 'tabs.open', { url: 'https://main.test/path', background: true }, { deadlineMs: Date.now() + 5000 });
+    const request = await prompted.promise;
+    expect(f.chrome.tabs.create).not.toHaveBeenCalled();
+    const original = f.controller.safeTab.bind(f.controller);
+    let unavailableReads = 2;
+    f.controller.safeTab = async tabId => {
+      if (unavailableReads-- > 0) {
+        const tab = f.tabs.get(tabId);
+        f.tabs.set(tabId, { ...tab, url: '', status: 'loading' });
+        try { return await original(tabId); } finally { f.tabs.set(tabId, tab); }
+      }
+      return original(tabId);
+    };
+    await host.change({ action: 'decide', decision: 'once', requestId: request.requestId });
+    await expect(first).resolves.toMatchObject({ tabId: 2 });
+    expect(f.chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(f.chrome.tabs.create).toHaveBeenCalledWith({ url: 'https://main.test/path', active: false });
+  });
   it('checks ownership before generating a request for a competing session', async () => {
     const f = fixture(); await f.start(); await f.start('b'); await f.allow('https://main.test', 'ordinary', 'a', 'once');
     await f.execute('a', 'tabs.claim', { tabId: 1 });
@@ -113,6 +141,23 @@ describe('website access enforcement', () => {
     f.trees.set(2, { frame: { id: 'popup', url: 'about:blank' } });
     f.controller.state.tabs[2] = { sessionId: 'a', created: true, popup: true, openerOrigin: 'https://main.test', disposition: 'temporary' };
     await expect(f.execute('a', 'page.frames', { tabId: 2 })).resolves.toMatchObject({ frames: [{ frameId: 'popup' }] });
+  });
+  it('asks the desktop separately before dispatching a debugging operation', async () => {
+    const f = fixture(); await f.own(); await f.discover();
+    f.access.approvalApp = 'Desktop';
+    const prompted = deferred();
+    const host = installHostAccess(f.controller, f.access, message => {
+      const [item] = JSON.parse(message).state.pending;
+      if (item) prompted.resolve(item);
+      return true;
+    });
+    const profile = f.execute('a', 'page.profile', { tabId: 1, action: 'status' }, { deadlineMs: Date.now() + 5000 });
+    const request = await prompted.promise;
+    expect(request.capability).toBe('debug');
+    expect(f.access.allows(request.origin, 'a', 'debug')).toBe(false);
+    await host.change({ action: 'decide', decision: 'once', requestId: request.requestId });
+    await expect(profile).resolves.toMatchObject({ state: 'idle' });
+    expect(f.access.allows(request.origin, 'b', 'debug')).toBe(false);
   });
   it('requires separate debugging approval including same-renderer child origins', async () => {
     const f = fixture(); await f.own(); f.child(); await f.allow('https://child.test'); await f.discover();
