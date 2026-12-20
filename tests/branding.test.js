@@ -137,3 +137,18 @@ describe('white-label extension builds', () => {
     }
   });
 });
+
+it('packages a connection-only popup and options screen when the desktop owns approvals', async () => {
+  const root = await fixture();
+  const result = build(root, { BROWSER_APPROVAL_APP: 'Desktop & Co' });
+  expect(result.status, result.stderr).toBe(0);
+  for (const page of ['popup.html', 'options.html']) {
+    const html = await read(root, page);
+    expect(html).toContain('Manage tasks and website access in Desktop &amp; Co');
+    expect(html).toContain('id="auto-connect"');
+    expect(html).not.toMatch(/access-requests|allow-all-sites|Always allow|site-form|stop-all/);
+  }
+  expect(await read(root, 'task-ui.js')).not.toContain('access.grant');
+  expect(build(root).status).toBe(0);
+  expect(await read(root, 'popup.html')).toContain('access-requests');
+});

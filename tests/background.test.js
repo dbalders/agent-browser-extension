@@ -67,10 +67,11 @@ describe('extension connection lifecycle', () => {
     }
   });
 
-  it('auto-pairs via Native Messaging with a single-use ticket, handles 4409 busy without fast retries, and respects Disconnect', async () => {
+  it.each(['', 'Companion'])('auto-pairs with a single-use ticket, handles 4409 and respects Disconnect (approval app %s)', async approvalApp => {
     vi.useFakeTimers();
     vi.resetModules();
     vi.doMock('../extension/build-config.js', () => ({
+      APPROVAL_APP: approvalApp,
       DISPLAY_NAME: 'Companion Browser',
       DEFAULT_PORT: 43188,
       BRAND_COLOR: '#123456',
@@ -119,11 +120,26 @@ describe('extension connection lifecycle', () => {
       expect(sendNativeMessage).toHaveBeenCalledWith('org.example.companion.browser', { version: 1, type: 'pair' });
       expect(sockets[0].url).toBe('ws://127.0.0.1:43188/extension');
       sockets[0].open();
-      expect(sockets[0].sent[0]).toEqual({ type: 'hello', version: 1, browser: 'Chrome', ticket });
+      if (approvalApp) {
+        const { hostProof } = await import('../extension/host-access.js');
+        await vi.waitFor(() => expect(sockets[0].sent[0]?.type).toBe('host.hello'));
+        const { nonce } = sockets[0].sent[0];
+        const serverNonce = crypto.randomUUID();
+        const proof = await hostProof(ticket, 'desktop', nonce, serverNonce);
+        await sockets[0].onmessage({ data: JSON.stringify({ type: 'host.challenge', nonce: serverNonce, proof }) });
+        expect(sockets[0].sent.at(-1)).toMatchObject({ type: 'hello', proof: await hostProof(ticket, 'extension', nonce, serverNonce) });
+        expect(JSON.stringify(sockets[0].sent)).not.toContain(ticket);
+      } else expect(sockets[0].sent[0]).toEqual({ type: 'hello', version: 1, browser: 'Chrome', ticket });
       // Still connecting until hello_ack confirms ticket authentication.
       expect(await send({ type: 'status' })).toMatchObject({ ok: true, value: { state: 'connecting', mode: 'auto', nativePairing: true } });
       await sockets[0].onmessage({ data: JSON.stringify({ type: 'hello_ack', version: 1 }) });
       expect(await send({ type: 'status' })).toMatchObject({ ok: true, value: { state: 'connected', port: 43188, mode: 'auto' } });
+      if (approvalApp) {
+        expect(sockets[0].sent.at(-1)).toMatchObject({ type: 'access.state', state: { pending: [], allowAll: false } });
+        for (const type of ['access.grant', 'access.block', 'access.allowAll', 'access.revoke']) {
+          expect(await send({ type, origin: 'https://example.org', scope: 'always', enabled: true })).toMatchObject({ ok: false });
+        }
+      }
       // Ticket is never persisted to extension storage.
       expect(JSON.stringify(settings ?? {})).not.toContain(ticket);
 

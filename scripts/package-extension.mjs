@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 const root = new URL("../", import.meta.url);
 const manifest = JSON.parse(await readFile(new URL("extension/manifest.json", root), "utf8"));
 if (manifest.manifest_version !== 3) throw new Error("The browser extension must use Manifest V3.");
-// Branding and distribution settings change presentation and pairing defaults only.
+// Host approval mode is opt-in. Ordinary branded builds keep local approvals.
+const approvalApp = process.env.BROWSER_APPROVAL_APP?.trim() || '';
+if (approvalApp.length > 64 || /[\u0000-\u001f\u007f]/u.test(approvalApp)) throw new Error('Invalid BROWSER_APPROVAL_APP.');
 const displayName = process.env.BROWSER_DISPLAY_NAME?.trim() || manifest.name;
 if (displayName.length > 45 || /[\r\n\u0000-\u001f]/u.test(displayName)) throw new Error("BROWSER_DISPLAY_NAME must be a single line of at most 45 characters.");
 const brandColor = process.env.BROWSER_BRAND_COLOR || '#b94b16';
@@ -87,7 +89,11 @@ if (icon) {
   manifest.action.default_icon = { '128': 'brand-icon.png' };
 }
 await writeFile(new URL("dist/extension/manifest.json", root), `${JSON.stringify(manifest, null, 2)}\n`);
+if (approvalApp) {
+  await writeFile(new URL('dist/extension/task-ui.js', root), 'export function installTaskUi() { return () => {}; }\n');
+}
 const buildConfig = [
+  `export const APPROVAL_APP = ${JSON.stringify(approvalApp)};`,
   `export const DISPLAY_NAME = ${JSON.stringify(displayName)};`,
   `export const DEFAULT_PORT = ${defaultPort};`,
   `export const BRAND_COLOR = ${JSON.stringify(brandColor)};`,
@@ -98,11 +104,16 @@ await writeFile(new URL('dist/extension/build-config.js', root), buildConfig);
 const escapeHtml = value => value.replace(/[&<>"']/gu, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 for (const file of ['options.html', 'popup.html']) {
   const target = new URL(`dist/extension/${file}`, root);
-  const html = (await readFile(target, 'utf8'))
+  let html = (await readFile(target, 'utf8'))
     .replaceAll('<title>agent-browser-extension', `<title>${escapeHtml(displayName)}`)
     .replaceAll('<h1>agent-browser-extension</h1>', `<h1>${escapeHtml(displayName)}</h1>`)
     .replaceAll(defaultPrivacyUrl, escapeHtml(privacyUrl.href))
     .replaceAll('value="43187"', `value="${defaultPort}"`);
+  if (approvalApp) {
+    const local = /<!-- local-tasks:start -->[\s\S]*?<!-- local-tasks:end -->/u;
+    if (!local.test(html)) throw new Error('Missing task template.');
+    html = html.replace(local, () => '<p class="hint">Manage tasks and website access in ' + escapeHtml(approvalApp) + '.</p>');
+  }
   await writeFile(target, iconPath ? html.replace('src="icons/icon128.png"', 'src="brand-icon.png"') : html);
 }
 const stylesheet = new URL('dist/extension/ui.css', root);
