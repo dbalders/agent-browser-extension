@@ -27,6 +27,26 @@ function fixture() {
 }
 
 describe('extension session ownership and lifecycle', () => {
+  it('reports the original per-task cancellation time across Stop all and worker restarts', async () => {
+    const f = fixture();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      await f.start('first'); await f.start('second');
+      clock.mockReturnValue(2000);
+      // The debugger's canceled_by_user listener calls stop directly, outside the command path.
+      const cleanup = f.controller.stop('first');
+      expect(f.controller.state.sessions.first.stoppedAt).toBe(2000);
+      clock.mockReturnValue(3000);
+      await cleanup;
+      await f.execute('desktop', 'session.stop', { all: true });
+      const restored = fixture();
+      restored.controller.restore(f.save.mock.calls.at(-1)[0]);
+      expect(await restored.execute('desktop', 'session.list')).toMatchObject([
+        { sessionId: 'first', stopped: true, stoppedAt: 2000 },
+        { sessionId: 'second', stopped: true, stoppedAt: 3000 },
+      ]);
+    } finally { clock.mockRestore(); }
+  });
   it('discovers user tabs without a manual picker and claims without regrouping', async () => {
     const f = fixture(); await f.start();
     expect(await f.execute('a', 'tabs.list')).toMatchObject({ tabs: [{ tabId: 1, createdByAgent: false }], total: 1, truncated: false });
