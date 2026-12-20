@@ -112,6 +112,7 @@ for (const file of ['options.html', 'popup.html']) {
   if (approvalApp) {
     const local = /<!-- local-tasks:start -->[\s\S]*?<!-- local-tasks:end -->/u;
     if (!local.test(html)) throw new Error('Missing task template.');
+    html = html.replace('Stop releases your tabs', () => 'Stop in ' + escapeHtml(approvalApp) + ' releases your tabs');
     html = html.replace(local, () => '<p class="hint">Manage tasks and website access in ' + escapeHtml(approvalApp) + '.</p>');
   }
   await writeFile(target, iconPath ? html.replace('src="icons/icon128.png"', 'src="brand-icon.png"') : html);

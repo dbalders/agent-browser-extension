@@ -159,6 +159,40 @@ describe('website access enforcement', () => {
     await expect(profile).resolves.toMatchObject({ state: 'idle' });
     expect(f.access.allows(request.origin, 'b', 'debug')).toBe(false);
   });
+  it('waits for both the current and destination origin before navigating once', async () => {
+    const f = fixture(); await f.own(); await f.access.revoke('https://main.test');
+    f.access.approvalApp = 'Desktop';
+    const from = deferred(), to = deferred();
+    const host = installHostAccess(f.controller, f.access, message => {
+      for (const item of JSON.parse(message).state.pending) {
+        (item.origin === 'https://main.test' ? from : to).resolve(item);
+      }
+      return true;
+    });
+    const navigating = f.execute('a', 'tabs.navigate', { tabId: 1, url: 'https://next.test/' }, { deadlineMs: Date.now() + 10000 });
+    await host.change({ action: 'decide', decision: 'once', requestId: (await from.promise).requestId });
+    const second = await Promise.race([to.promise, navigating]);
+    expect(second.origin).toBe('https://next.test');
+    expect(f.chrome.tabs.update).not.toHaveBeenCalled();
+    await host.change({ action: 'decide', decision: 'once', requestId: second.requestId });
+    await expect(navigating).resolves.toMatchObject({ navigating: true });
+    expect(f.chrome.tabs.update).toHaveBeenCalledTimes(1);
+  });
+  it.each(['page.performance', 'page.inspect'])('waits for %s on a newly attached tab', async operation => {
+    const f = fixture(); await f.own(); await f.pages.detach(1);
+    f.access.approvalApp = 'Desktop';
+    const prompted = deferred();
+    const host = installHostAccess(f.controller, f.access, message => {
+      const [item] = JSON.parse(message).state.pending;
+      if (item) prompted.resolve(item);
+      return true;
+    });
+    const running = f.execute('a', operation, { tabId: 1, action: 'status', selector: 'body' }, { deadlineMs: Date.now() + 10000 });
+    const request = await Promise.race([prompted.promise, running]);
+    expect(request.capability).toBe('debug');
+    await host.change({ action: 'decide', decision: 'deny', requestId: request.requestId });
+    await expect(running).rejects.toMatchObject({ code: 'SITE_ACCESS_DENIED' });
+  });
   it('requires separate debugging approval including same-renderer child origins', async () => {
     const f = fixture(); await f.own(); f.child(); await f.allow('https://child.test'); await f.discover();
     await expect(f.execute('a', 'page.profile', { tabId: 1, action: 'status' })).rejects.toMatchObject({ code: 'SITE_ACCESS_REQUIRED' });
