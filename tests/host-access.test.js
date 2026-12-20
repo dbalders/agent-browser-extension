@@ -38,6 +38,23 @@ describe('paired desktop approvals', () => {
     expect(access.allows(origin, sessionId)).toBe(false);
   });
 
+  it('distinguishes debug-only revocation from revoking browsing under allow-all', async () => {
+    const { access, host, wait, messages, decide } = setup();
+    await host.change({ action: 'allowAll', enabled: true });
+    await access.grant({ origin, capability: 'debug', scope: 'always' });
+    await host.change({ action: 'revoke', origin, capability: 'debug' });
+    const debug = wait('debug');
+    expect(messages.at(-1).state.pending[0].canRemember).toBe(true);
+    await decide('always'); await debug;
+    await host.change({ action: 'revoke', origin, capability: 'ordinary' });
+    const ordinary = wait();
+    await decide('once'); await ordinary;
+    const temporary = wait('debug');
+    expect(messages.at(-1).state.pending[0].canRemember).toBe(false);
+    await expect(decide('always')).rejects.toMatchObject({ code: 'SITE_ACCESS_REQUIRED' });
+    await decide('once'); await temporary;
+  });
+
   it('shares one prompt, respects saved blocks, and allows revoking a saved grant', async () => {
     const { access, host, messages, wait, decide } = setup();
     const first = wait(), second = wait();

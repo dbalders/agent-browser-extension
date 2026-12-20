@@ -95,6 +95,16 @@ describe('extension session ownership and lifecycle', () => {
     expect(tab.groupingWarning).toBe('Grouping unavailable');
     await f.execute('a', 'session.end'); expect(f.tabs.has(tab.tabId)).toBe(false);
   });
+  it('distinguishes unknown tasks from completed cleanup and reports partial Stop', async () => {
+    const f = fixture();
+    expect(await f.execute('elsewhere', 'session.end')).toMatchObject({ owned: false });
+    await f.start('idle');
+    const scratch = await f.execute('idle', 'tabs.open', { url: 'https://example.test/scratch' });
+    f.chrome.tabs.remove.mockRejectedValueOnce(new Error('Close failed'));
+    expect(await f.execute('desktop', 'session.stop', { all: true })).toMatchObject({ stopped: true, cleanupPending: true });
+    await expect(f.execute('idle', 'tabs.list')).rejects.toMatchObject({ code: 'SESSION_STOPPED' });
+    expect(await f.execute('idle', 'session.end')).toMatchObject({ closed: [scratch.tabId], errors: [] });
+  });
   it('persists and restores ownership across worker restarts', async () => {
     const f = fixture(); await f.start(); await f.execute('a', 'tabs.claim', { tabId: 1 });
     const restored = new BrowserController(f.chrome, f.pages); restored.restore(f.save.mock.calls.at(-1)[0]);
