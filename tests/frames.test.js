@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { FrameRouter, framePoint, pointerProbe, shadowQuery } from '../extension/frame-router.js';
 import { PageAdapter } from '../extension/pages.js';
+import { announce, world } from './fake-documents.js';
 
 const frame = (id, parentId, url = `https://${id}.test/`) => ({ id, parentId, url, loaderId: `loader-${id}` });
 const tree = (item, ...children) => ({ frame: item, ...(children.length ? { childFrames: children } : {}) });
@@ -14,12 +15,12 @@ function routerFixture() {
     if (failures.has(target.sessionId || '')) throw new Error('Temporary target swap');
     if (method === 'Target.setAutoAttach') onAutoAttach(target);
     if (method === 'Page.getFrameTree') return { frameTree: trees.get(target.sessionId || '') };
-    if (method === 'Page.createIsolatedWorld') return { executionContextId: 70 };
+    if (method === 'Page.createIsolatedWorld') { router.event(target, 'Runtime.executionContextCreated', world(params.frameId, 70, { isDefault: false })); return { executionContextId: 70 }; }
     return {};
   });
   const router = new FrameRouter(send);
   return { router, send, commands, trees, failures, autoAttach(fn) { onAutoAttach = fn; },
-    context(frameId, id, sessionId) { router.event({ tabId: 1, ...(sessionId ? { sessionId } : {}) }, 'Runtime.executionContextCreated', { context: { id, auxData: { isDefault: true, frameId } } }); },
+    context(frameId, id, sessionId) { router.event({ tabId: 1, ...(sessionId ? { sessionId } : {}) }, 'Runtime.executionContextCreated', world(frameId, id)); },
     attach(sessionId, sourceSessionId) { router.event({ tabId: 1, ...(sourceSessionId ? { sessionId: sourceSessionId } : {}) }, 'Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe' } }); },
   };
 }
@@ -119,8 +120,9 @@ function pageFixture() {
     tabs: { get: async () => ({ id: 1, title: 'Top page', url: 'https://main.test/' }) },
     debugger: { attach: async () => {}, detach: async () => {}, sendCommand: vi.fn(async (target, method, params = {}) => {
       calls.push({ target, method, params });
+      if (method === 'Page.createIsolatedWorld') { pages.event(target, 'Runtime.executionContextCreated', world(params.frameId, 30, { isDefault: false })); return { executionContextId: 30 }; }
       if (method === 'Page.getFrameTree') return { frameTree: tree(frame('main'), tree({ ...frame('child', 'main'), loaderId: childLoader })) };
-      if (method === 'Page.createIsolatedWorld') return { executionContextId: 23 };
+      if (method === 'Runtime.enable') announce((...event) => pages.event(...event), target, tree(frame('main'), tree(frame('child', 'main'))), 21);
       if (method === 'Runtime.evaluate') return { result: { value: { ready: 'complete', url: 'https://child.test/' } } };
       if (method === 'Accessibility.getFullAXTree') return { nodes: [{ role: { value: 'button' }, name: { value: params.frameId === 'child' ? 'Child action' : 'Root action' }, backendDOMNodeId: params.frameId === 'child' ? 50 : 60 }] };
       if (method === 'DOM.resolveNode') return { object: { objectId: `node-${params.backendNodeId}` } };
@@ -129,7 +131,7 @@ function pageFixture() {
     }) },
   };
   const pages = new PageAdapter(chrome);
-  return { pages, calls, chrome, async attach() { await pages.attach(1); pages.event({ tabId: 1 }, 'Runtime.executionContextCreated', { context: { id: 22, auxData: { isDefault: true, frameId: 'child' } } }); }, changeLoader() { childLoader = 'changed-loader'; } };
+  return { pages, calls, chrome, async attach() { await pages.attach(1); }, changeLoader() { childLoader = 'changed-loader'; } };
 }
 
 describe('frame-scoped observations and actions', () => {
@@ -141,7 +143,9 @@ describe('frame-scoped observations and actions', () => {
     expect(f.pages.referenceSnapshot(1, main.refs[0].ref)).toMatchObject({ frameId: 'main' });
     expect(f.calls.filter(call => call.method === 'Accessibility.getFullAXTree').at(-1)).toMatchObject({ target: { tabId: 1 }, params: { frameId: 'child' } });
     await f.pages.execute(1, 'page.evaluate', { frameId: 'child', expression: 'document.title' });
-    expect(f.calls.filter(call => call.method === 'Runtime.evaluate').at(-1).params.contextId).toBe(22);
+    const { uniqueContextId, contextId } = f.calls.filter(call => call.method === 'Runtime.evaluate').at(-1).params;
+    expect(contextId).toBeUndefined();
+    expect(uniqueContextId).toBe(f.pages.frames.tabs.get(1).contexts.get('child').uniqueId);
   });
 
   it('infers frame from an element ref and sends mouse input only to the root tab', async () => {
@@ -161,6 +165,15 @@ describe('frame-scoped observations and actions', () => {
     const child = await f.pages.execute(1, 'page.snapshot', { frameId: 'child' }); f.changeLoader();
     await expect(f.pages.execute(1, 'page.click', { ref: child.refs[0].ref })).rejects.toMatchObject({ code: 'STALE_REF' });
     expect(f.calls.some(call => call.method === 'Input.dispatchMouseEvent')).toBe(false);
+  });
+
+  it('ends a command at once when its frame moves to another process, because Chrome never answers it', async () => {
+    const f = pageFixture(); await f.attach(); const original = f.pages.chrome.debugger.sendCommand.getMockImplementation();
+    f.pages.chrome.debugger.sendCommand.mockImplementation(async (target, ...rest) => target.sessionId ? new Promise(() => {}) : original(target, ...rest));
+    f.pages.event({ tabId: 1 }, 'Target.attachedToTarget', { sessionId: 'remote', targetInfo: { type: 'iframe' } });
+    const listing = f.pages.execute(1, 'page.frames', {}); await new Promise(resolve => setTimeout(resolve, 20));
+    f.pages.event({ tabId: 1 }, 'Target.detachedFromTarget', { sessionId: 'remote' });
+    await expect(Promise.race([listing.then(result => result.frames.length), new Promise(resolve => setTimeout(() => resolve('still waiting'), 1000))])).resolves.toBe(2);
   });
 
   it('resolves drag endpoints in different frames and restores the operation scope', async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BrowserController, webUrl } from '../extension/controller.js';
 import { PageAdapter } from '../extension/pages.js';
+import { announce, world } from './fake-documents.js';
 
 function fixture() {
   const tabs = new Map([[1, { id: 1, windowId: 10, groupId: -1, url: 'https://example.test/account', title: 'Existing work', active: true }]]);
@@ -263,7 +264,9 @@ describe('page observations and stale references', () => {
         attach: vi.fn(async () => {}), detach: vi.fn(async () => {}),
         sendCommand: vi.fn(async (_target, method, args) => {
           commands.push({ method, args });
+          if (method === 'Page.createIsolatedWorld') { pages.event({ tabId: 1 }, 'Runtime.executionContextCreated', world('main-frame', 30, { isDefault: false })); return { executionContextId: 30 }; }
           if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame', url: 'https://example.test/', loaderId: loader } } };
+          if (method === 'Runtime.enable') announce((...event) => pages.event(...event), { tabId: 1 }, { frame: { id: 'main-frame', url: 'https://example.test/' } });
           if (method === 'Accessibility.getFullAXTree') return { nodes: [{ role: { value: 'button' }, name: { value: 'Save' }, backendDOMNodeId: 50 }] };
           if (method === 'DOM.resolveNode') return { object: { objectId: 'node-50' } };
           if (method === 'Runtime.evaluate') return { result: { value: { ready: 'complete', url: 'https://example.test/' } } };
@@ -272,7 +275,8 @@ describe('page observations and stale references', () => {
         })
       }
     };
-    return { chrome, pages: new PageAdapter(chrome), commands, changeLoader() { loader = 'loader-2'; } };
+    const pages = new PageAdapter(chrome);
+    return { chrome, pages, commands, changeLoader() { loader = 'loader-2'; } };
   }
   it('collects diagnostics only during attachment and reads them while a dialog is open', async () => {
     const f = pageFixture(); await f.pages.execute(1, 'page.snapshot', {});

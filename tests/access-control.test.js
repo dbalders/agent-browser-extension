@@ -5,6 +5,8 @@ import { installHostAccess } from '../extension/host-access.js';
 import { WebsiteAccess } from '../extension/access.js';
 import { installAccessControl } from '../extension/access-control.js';
 
+import { announce, world } from './fake-documents.js';
+
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 function fixture() {
   const tabs = new Map([[1, { id: 1, windowId: 1, url: 'https://main.test/path', groupId: -1 }]]);
@@ -21,9 +23,10 @@ function fixture() {
     windows: { update: vi.fn(async () => ({})) },
     debugger: {
       attach: vi.fn(async () => {}), detach: vi.fn(async () => {}),
-      sendCommand: vi.fn(async (target, method) => {
+      sendCommand: vi.fn(async (target, method, args = {}) => {
+        if (method === 'Runtime.enable') announce((...event) => pages.event(...event), target, trees.get(target.tabId));
         if (method === 'Page.getFrameTree') return { frameTree: trees.get(target.tabId) };
-        if (method === 'Page.createIsolatedWorld') return { executionContextId: 20 };
+        if (method === 'Page.createIsolatedWorld') { pages.event(target, 'Runtime.executionContextCreated', world(args.frameId, 20, { isDefault: false })); return { executionContextId: 20 }; }
         if (method === 'Runtime.evaluate') return { result: { value: 'visible result' } };
         return {};
       }),
@@ -100,6 +103,8 @@ describe('website access enforcement', () => {
       const tab = { id: 2, windowId: 1, groupId: -1, url: 'about:blank', pendingUrl: args.url }; f.tabs.set(2, tab); return { ...tab };
     });
     await expect(f.execute('a', 'tabs.open', { url: 'https://main.test/loading' })).resolves.toMatchObject({ tabId: 2 });
+    f.trees.set(2, { frame: { id: 'new', url: ':' } });
+    await expect(f.execute('a', 'page.frames', { tabId: 2 })).resolves.toMatchObject({ frames: [{ url: 'about:blank' }] });
     f.trees.set(2, { frame: { id: 'new', url: 'about:blank' } });
     await expect(f.execute('a', 'page.frames', { tabId: 2 })).resolves.toBeDefined();
     f.tabs.get(2).url = 'https://main.test/loading'; delete f.tabs.get(2).pendingUrl;
