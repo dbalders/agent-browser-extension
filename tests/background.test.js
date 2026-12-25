@@ -125,10 +125,13 @@ describe('extension connection lifecycle', () => {
         await vi.waitFor(() => expect(sockets[0].sent[0]?.type).toBe('host.hello'));
         expect(sockets[0].sent[0]).not.toHaveProperty('profileId');
         const { nonce } = sockets[0].sent[0];
+        // A program relaying from another port cannot reuse this proof.
+        expect(sockets[0].sent[0].proof).toBe(await hostProof(ticket, 43188, 'identify', nonce, ''));
+        expect(sockets[0].sent[0].proof).not.toBe(await hostProof(ticket, 43189, 'identify', nonce, ''));
         const serverNonce = crypto.randomUUID();
-        const proof = await hostProof(ticket, 'desktop', nonce, serverNonce);
+        const proof = await hostProof(ticket, 43188, 'desktop', nonce, serverNonce);
         await sockets[0].onmessage({ data: JSON.stringify({ type: 'host.challenge', nonce: serverNonce, proof }) });
-        expect(sockets[0].sent.at(-1)).toMatchObject({ type: 'hello', proof: await hostProof(ticket, 'extension', nonce, serverNonce) });
+        expect(sockets[0].sent.at(-1)).toMatchObject({ type: 'hello', proof: await hostProof(ticket, 43188, 'extension', nonce, serverNonce) });
         const { profileId } = sockets[0].sent.at(-1);
         expect(profileId).toMatch(/^[0-9a-f-]{36}$/);
         expect(chrome.storage.local.set).toHaveBeenCalledWith({ hostProfileId: profileId });
