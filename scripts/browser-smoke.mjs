@@ -145,7 +145,8 @@ try {
   const client = new BrowserClient(bridge);
   const deviceScale = Number(process.env.SMOKE_DEVICE_SCALE || 1);
   context = await chromium.launchPersistentContext(join(root, 'profile'), {
-    channel: 'chromium', headless: true, viewport: null,
+    // Follow the computer's own theme, so that a reset restores the same value.
+    channel: 'chromium', headless: true, viewport: null, colorScheme: null,
     ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE } : {}),
     args: [`--disable-extensions-except=${resolve('dist/extension')}`, `--load-extension=${resolve('dist/extension')}`, `--force-device-scale-factor=${deviceScale}`, `--window-size=${1280 * deviceScale},${900 * deviceScale}`],
     acceptDownloads: true,
@@ -201,7 +202,28 @@ try {
   const userTab = (await call('tabs.list')).tabs.find(t => t.url === `${url}?user`);
   assert.ok(userTab, 'Existing tab discovered without picker');
   await assert.rejects(call('tabs.claim', { tabId: userTab.tabId }), e => e.code === 'SITE_ACCESS_REQUIRED');
-  await options.locator('#access-requests').getByRole('button', { name: 'Allow for this task', exact: true }).click();
+  // Check the actual popup before Playwright can scroll a button into view for us.
+  const approvalPopup = await context.newPage();
+  await approvalPopup.setViewportSize({ width: 360, height: 400 });
+  await approvalPopup.goto(`chrome-extension://${extensionId}/popup.html`);
+  const pending = approvalPopup.locator('#access-requests');
+  const approve = pending.getByRole('button', { name: 'Allow for this task', exact: true });
+  await approve.waitFor();
+  for (const item of [pending.getByText(new URL(url).origin, { exact: true }), approve, pending.getByRole('button', { name: /block/i })]) {
+    assert.ok(await item.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return scrollY === 0 && rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth;
+    }), 'The exact site and both decisions must fit in the initial popup viewport');
+  }
+  assert.match(await pending.innerText(), /Smoke task/);
+  assert.equal(await pending.getByText('Always allow', { exact: true }).isVisible(), false);
+  await approvalPopup.keyboard.press('Tab');
+  assert.ok(await approve.evaluate(button => button === document.activeElement), 'Task approval should be the first tab stop');
+  await approve.click();
+  await approve.waitFor({ state: 'detached' });
+  await approvalPopup.getByRole('status').filter({ hasText: 'Access allowed for this task' }).waitFor();
+  await approvalPopup.close();
+  console.log('PASS: first-screen popup decision with task-only approval and no scrolling');
   const claimed = await call('tabs.claim', { tabId: userTab.tabId });
   assert.equal(claimed.indicatorVisible, true, claimed.indicatorWarning);
   await until(async () => await userPage.title() === '🤖 Browser smoke fixture', 'Claim marker missing');
@@ -473,6 +495,8 @@ try {
   console.log('PASS: post-attachment console/errors, network status and completion, secret redaction, diagnostic pagination and clearing');
 
   await assert.rejects(call('page.profile', { tabId, action: 'start' }), error => error.code === 'SITE_ACCESS_REQUIRED');
+  await options.locator('#access-requests').getByText('Allow debugging?', { exact: true }).waitFor();
+  await options.locator('#access-requests summary').click();
   await options.locator('#access-requests').getByRole('button', { name: 'Always allow', exact: true }).click();
   const inspected = await call('page.inspect', { tabId, selector: '#profile-work', properties: ['display', 'color'] });
   assert.ok(JSON.stringify(inspected).includes('rgb(12, 34, 56)'), JSON.stringify(inspected));
@@ -704,7 +728,8 @@ try {
     await options.evaluate(port => { globalThis.smokeReconnect = chrome.runtime.sendMessage({ type: 'connect', port }); }, bridge.port);
     await until(() => worker.evaluate(() => globalThis.smokeConnection.pending), 'Reconnect did not reach the delayed settings read');
     await options.getByRole('button', { name: 'Disconnect', exact: true }).click();
-    assert.equal(await worker.evaluate(async () => (await chrome.storage.local.get('bridgeSettings')).bridgeSettings.enabled), false);
+    await until(() => worker.evaluate(async () => (await chrome.storage.local.get('bridgeSettings')).bridgeSettings.enabled === false),
+      'Disconnect did not persist while reconnect was pending');
     await worker.evaluate(() => globalThis.smokeConnection.release());
     const staleResult = await options.evaluate(() => globalThis.smokeReconnect);
     assert.equal(staleResult.ok, true);

@@ -267,11 +267,13 @@ export class BrowserController {
     }
     return openedTabs.length ? { ...result, openedTabs } : result;
   }
-  async listTabs(args = {}) {
+  async listTabs(args = {}, sessionId) {
     const tabs = await this.chrome.tabs.query({});
     if (args.query !== undefined && (typeof args.query !== 'string' || args.query.length > 1000)) fail('INVALID_ARGUMENT', 'query must be a string under 1000 characters.');
+    if (args.ownedOnly !== undefined && typeof args.ownedOnly !== 'boolean') fail('INVALID_ARGUMENT', 'ownedOnly must be a boolean.');
     const query = args.query?.toLowerCase() || ''; const limit = Math.min(500, Math.max(1, Number(args.limit) || 100));
-    const matching = tabs.filter(tab => !tab.incognito && (/^https?:\/\//.test(tab.pendingUrl || tab.url || '') || ((tab.pendingUrl || tab.url) === 'about:blank' && this.state.tabs[tab.id]?.popup)) && (!query || `${tab.title} ${tab.pendingUrl || tab.url}`.toLowerCase().includes(query)));
+    const ownedOnly = args.ownedOnly === true;
+    const matching = tabs.filter(tab => !tab.incognito && (!ownedOnly || this.state.tabs[tab.id]?.sessionId === sessionId) && (/^https?:\/\//.test(tab.pendingUrl || tab.url || '') || ((tab.pendingUrl || tab.url) === 'about:blank' && this.state.tabs[tab.id]?.popup)) && (!query || `${tab.title} ${tab.pendingUrl || tab.url}`.toLowerCase().includes(query)));
     const result = []; let bytes = 0;
     for (const tab of matching) {
       const item = this.describe(tab); item.title = item.title.slice(0, 300); item.url = item.url.slice(0, 8192);
@@ -286,6 +288,19 @@ export class BrowserController {
     if (command.deadlineMs !== undefined && (typeof command.deadlineMs !== 'number' || !Number.isFinite(command.deadlineMs))) fail('INVALID_COMMAND', 'deadlineMs must be a finite timestamp.');
     const generation = this.generation;
     const { sessionId, operation, args } = command;
+    if (operation === 'session.stop') {
+      this.current(generation); this.deadline(command.deadlineMs);
+      if (args.all !== undefined && typeof args.all !== 'boolean') fail('INVALID_ARGUMENT', 'all must be a boolean.');
+      if (args.sessionId !== undefined && (typeof args.sessionId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(args.sessionId) || ['__proto__', 'prototype', 'constructor'].includes(args.sessionId))) {
+        fail('INVALID_ARGUMENT', 'sessionId must be a valid session identifier.');
+      }
+      if (args.all === true && args.sessionId !== undefined) fail('INVALID_ARGUMENT', 'Specify either all or sessionId, not both.');
+      const target = args.all === true ? undefined : (args.sessionId ?? sessionId);
+      const results = await this.stop(target);
+      // Do not expose per-tab diagnostics to a Stop caller. Revocation is
+      // immediate even when a temporary tab could not be closed or released.
+      return { stopped: true, ...(results.some(result => result.errors?.length) ? { cleanupPending: true } : {}) };
+    }
     const barrier = ['session.start', 'session.end', 'groups.update'].includes(operation);
     const observation = ['status', 'session.list'].includes(operation);
     const tabOperation = operation.startsWith('page.') || (operation.startsWith('tabs.') && !['tabs.list', 'tabs.open'].includes(operation));
@@ -303,20 +318,22 @@ export class BrowserController {
       const old = this.storedSession(id);
       if (old?.stopped) fail('SESSION_STOPPED', 'The user stopped this session. Start a new session with a new ID.');
       if (Object.values(this.state.sessions).filter(s => !s.ended).length >= 32 && (!old || old.ended)) fail('SESSION_LIMIT', 'Too many active browser sessions.');
-      if (Object.keys(this.state.sessions).length >= 256 && !old) fail('SESSION_LIMIT', 'This browser connection has reached its retained session limit. Retry unfinished cleanup or restart Chrome to clear stopped sessions.');
+      if (Object.values(this.state.sessions).filter(s => !s.stopped).length >= 256 && !old) fail('SESSION_LIMIT', 'This browser connection has reached its retained session limit. Retry unfinished cleanup before starting another session.');
+      if (Object.keys(this.state.sessions).length >= 4096 && !old) fail('SESSION_LIMIT', 'This browser connection has reached its stopped session limit. Restart Chrome to clear stopped sessions.');
       this.state.sessions[id] = old && !old.ended ? { ...old, name: title(args.name) } : { name: title(args.name), startedAt: Date.now(), groups: {} };
       await this.persist(); return { sessionId: id, ...this.state.sessions[id] };
     }
     if (operation === 'session.end') return this.end(id);
     const assertCurrent = () => { this.current(generation); this.deadline(deadlineMs); return this.session(id); };
     assertCurrent();
-    if (operation === 'tabs.list') return this.listTabs(args);
+    if (operation === 'tabs.list') return this.listTabs(args, id);
     if (operation === 'tabs.open') return this.mutateBrowser(async () => {
       assertCurrent();
       if (Object.values(this.state.tabs).filter(tab => tab.sessionId === id).length >= 100) fail('TAB_LIMIT', 'This task already owns 100 tabs. Release or close tabs before opening more.');
       const url = webUrl(args.url);
       const tab = await this.chrome.tabs.create({ url, active: args.background === false });
       this.state.tabs[tab.id] = { sessionId: id, created: true, disposition: 'temporary' };
+      this.tabOpened?.(tab.id, url);
       await this.persist();
       // A failed grouping operation never loses ownership of an already-created tab.
       let groupingWarning;
@@ -389,7 +406,7 @@ export class BrowserController {
   }
   async end(id) {
     const session = this.storedSession(id);
-    if (!session) return { closed: [], released: [], retained: [] };
+    if (!session) return { owned: false, closed: [], released: [], retained: [] };
     session.ended = true; const result = { closed: [], released: [], retained: [], errors: [] };
     for (const [key, record] of Object.entries(this.state.tabs)) {
       if (record.sessionId !== id) continue;
@@ -412,9 +429,13 @@ export class BrowserController {
   stop(id) {
     const scheduledIds = this.scheduler.sessionIds();
     const ids = id ? [id] : [...new Set([...Object.keys(this.state.sessions), ...scheduledIds])];
+    // Capture the cancellation before async cleanup, including Chrome's debugger banner.
+    // A later Stop all must not move the original decision for an already stopped task.
+    const stoppedAt = Date.now();
     for (const key of ids) {
-      if (!this.storedSession(key) && scheduledIds.has(key)) this.state.sessions[key] = { name: 'Stopped task', startedAt: Date.now(), ended: true, groups: {} };
-      if (this.storedSession(key)) this.state.sessions[key].stopped = true;
+      if (!this.storedSession(key) && scheduledIds.has(key)) this.state.sessions[key] = { name: 'Stopped task', startedAt: stoppedAt, ended: true, groups: {} };
+      const session = this.storedSession(key);
+      if (session && !session.stopped) { session.stopped = true; session.stoppedAt = stoppedAt; }
     }
     this.scheduler.cancel(job => ids.includes(job.sessionId), new BrowserFault('SESSION_STOPPED', 'The user stopped this session. Start a new session with a new ID.'));
     // Detach immediately to interrupt blocked page scripts or modal dialogs.

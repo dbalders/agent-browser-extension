@@ -37,7 +37,7 @@ jobs:
       - run: npm run build
       - run: npm run check:release
   browser-and-source:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # The pinned Playwright build does not support Ubuntu 26.04.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,6 +50,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
+      - run: npm run test:hostile
       - run: npm run package:source
       - name: Verify the source archive in a clean directory
         shell: bash

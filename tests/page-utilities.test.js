@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { BrowserFault } from '../extension/controller.js';
-import { readPage, waitForPage, checkControl, emulatePage } from '../extension/page-utilities.js';
+import { pointerProbe } from '../extension/frame-router.js';
+import { readPage, waitForPage, checkControl, emulatePage, elementState } from '../extension/page-utilities.js';
 
 afterEach(() => vi.useRealTimers());
 
@@ -95,6 +96,30 @@ describe('bounded content reads', () => {
 });
 
 describe('page and element waits', () => {
+  it('returns the address after a route change, not the one it read first', async () => {
+    const f = waitFixture(); const next = 'https://example.test/next';
+    f.adapter.call.mockImplementationOnce(async () => { Object.assign(f.page, { url: next }); return { attached: true, visible: true, enabled: true }; });
+    f.adapter.send.mockImplementation(async (_id, _method, args) => ({ result: { value: args.expression.includes('ready:document.readyState') ? { ...f.page } : f.content } }));
+    expect(await waitForPage(f.adapter, 1, { selector: '#done' }, () => {})).toEqual({ matched: true, url: next });
+    f.page.url = 'https://example.test/current';
+    f.adapter.call.mockImplementationOnce(async () => { f.page.url = next; return { attached: true, visible: true, enabled: true }; });
+    await expect(waitForPage(f.adapter, 1, { selector: '#done', url: 'https://example.test/current', timeoutMs: 200 }, () => {})).rejects.toMatchObject({ code: 'TIMEOUT' });
+  });
+  it('ends at its own deadline when Chrome does not answer, and leaves the next action alone', async () => {
+    vi.useFakeTimers(); const f = waitFixture(); let answer; const selected = new Promise(resolve => { answer = resolve; });
+    f.adapter.frames.select.mockReturnValue(selected);
+    const waiting = expect(waitForPage(f.adapter, 1, { timeoutMs: 300 }, () => {})).rejects.toMatchObject({ code: 'TIMEOUT' });
+    await vi.advanceTimersByTimeAsync(310); await waiting;
+    f.adapter.scopes.set(1, 'next action'); answer(f.scope); await vi.advanceTimersByTimeAsync(10);
+    expect(f.adapter.scopes.get(1)).toBe('next action'); expect(f.adapter.send).not.toHaveBeenCalled();
+  });
+  it('treats an element slotted into an inert or hidden container as such', () => {
+    const slot = new Element('SLOT'); const dialog = new Element().append(slot); const button = new Element('BUTTON'); new Element().append(button); button.assignedSlot = slot;
+    const state = () => runInNewContext(`(${elementState.toString()}).call(target)`, { target: button, getComputedStyle: node => node.style });
+    expect(state()).toEqual({ attached: true, visible: true, enabled: true }); dialog.inert = true; expect(state().enabled).toBe(false); dialog.hidden = true; expect(state().visible).toBe(false);
+    Object.assign(button, { getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 20 }) });
+    expect(runInNewContext(`(${pointerProbe.toString()}).call(target)`, { target: button, innerWidth: 800, innerHeight: 600, document: { elementFromPoint: () => button } })).toEqual({ ok: false });
+  });
   it('waits for pending top-document navigation before accepting complete state', async () => {
     vi.useFakeTimers();
     const f = waitFixture(); f.tab.pendingUrl = 'https://example.test/new';

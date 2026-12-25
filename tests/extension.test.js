@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BrowserController, webUrl } from '../extension/controller.js';
 import { PageAdapter } from '../extension/pages.js';
+import { announce, world } from './fake-documents.js';
 
 function fixture() {
   const tabs = new Map([[1, { id: 1, windowId: 10, groupId: -1, url: 'https://example.test/account', title: 'Existing work', active: true }]]);
@@ -27,6 +28,26 @@ function fixture() {
 }
 
 describe('extension session ownership and lifecycle', () => {
+  it('reports the original per-task cancellation time across Stop all and worker restarts', async () => {
+    const f = fixture();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      await f.start('first'); await f.start('second');
+      clock.mockReturnValue(2000);
+      // The debugger's canceled_by_user listener calls stop directly, outside the command path.
+      const cleanup = f.controller.stop('first');
+      expect(f.controller.state.sessions.first.stoppedAt).toBe(2000);
+      clock.mockReturnValue(3000);
+      await cleanup;
+      await f.execute('desktop', 'session.stop', { all: true });
+      const restored = fixture();
+      restored.controller.restore(f.save.mock.calls.at(-1)[0]);
+      expect(await restored.execute('desktop', 'session.list')).toMatchObject([
+        { sessionId: 'first', stopped: true, stoppedAt: 2000 },
+        { sessionId: 'second', stopped: true, stoppedAt: 3000 },
+      ]);
+    } finally { clock.mockRestore(); }
+  });
   it('discovers user tabs without a manual picker and claims without regrouping', async () => {
     const f = fixture(); await f.start();
     expect(await f.execute('a', 'tabs.list')).toMatchObject({ tabs: [{ tabId: 1, createdByAgent: false }], total: 1, truncated: false });
@@ -74,6 +95,16 @@ describe('extension session ownership and lifecycle', () => {
     const tab = await f.execute('a', 'tabs.open', { url: 'https://example.test/' });
     expect(tab.groupingWarning).toBe('Grouping unavailable');
     await f.execute('a', 'session.end'); expect(f.tabs.has(tab.tabId)).toBe(false);
+  });
+  it('distinguishes unknown tasks from completed cleanup and reports partial Stop', async () => {
+    const f = fixture();
+    expect(await f.execute('elsewhere', 'session.end')).toMatchObject({ owned: false });
+    await f.start('idle');
+    const scratch = await f.execute('idle', 'tabs.open', { url: 'https://example.test/scratch' });
+    f.chrome.tabs.remove.mockRejectedValueOnce(new Error('Close failed'));
+    expect(await f.execute('desktop', 'session.stop', { all: true })).toMatchObject({ stopped: true, cleanupPending: true });
+    await expect(f.execute('idle', 'tabs.list')).rejects.toMatchObject({ code: 'SESSION_STOPPED' });
+    expect(await f.execute('idle', 'session.end')).toMatchObject({ closed: [scratch.tabId], errors: [] });
   });
   it('persists and restores ownership across worker restarts', async () => {
     const f = fixture(); await f.start(); await f.execute('a', 'tabs.claim', { tabId: 1 });
@@ -199,12 +230,15 @@ describe('extension session ownership and lifecycle', () => {
     expect(await f.execute('a', 'downloads.list')).toEqual([]);
   });
 
-  it('bounds tab discovery and allows queries to find tabs beyond the first page', async () => {
+  it('bounds tab discovery and allows queries or ownedOnly to find tabs beyond the first page', async () => {
     const f = fixture(); await f.start();
     for (let id = 2; id <= 200; id++) f.tabs.set(id, { id, windowId: 10, url: `https://example.test/${id}`, title: id === 200 ? 'Needle project' : 'Long title '.repeat(200) });
+    await f.execute('a', 'tabs.claim', { tabId: 200 });
     const listing = await f.execute('a', 'tabs.list');
     expect(listing.truncated).toBe(true); expect(listing.total).toBe(200); expect(new TextEncoder().encode(JSON.stringify(listing)).length).toBeLessThan(80000);
     expect(await f.execute('a', 'tabs.list', { query: 'needle' })).toMatchObject({ tabs: [{ tabId: 200 }], total: 1, truncated: false });
+    expect(await f.execute('a', 'tabs.list', { ownedOnly: true })).toMatchObject({ tabs: [{ tabId: 200, ownerSessionId: 'a' }], total: 1, truncated: false });
+    await expect(f.execute('a', 'tabs.list', { ownedOnly: 'yes' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
   it('does not expose unrelated or ambiguously attributed downloads', async () => {
     const f = fixture(); await f.start(); await f.controller.downloaded({ id: 10, referrer: 'https://example.test/account' });
@@ -230,7 +264,9 @@ describe('page observations and stale references', () => {
         attach: vi.fn(async () => {}), detach: vi.fn(async () => {}),
         sendCommand: vi.fn(async (_target, method, args) => {
           commands.push({ method, args });
+          if (method === 'Page.createIsolatedWorld') { pages.event({ tabId: 1 }, 'Runtime.executionContextCreated', world('main-frame', 30, { isDefault: false })); return { executionContextId: 30 }; }
           if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame', url: 'https://example.test/', loaderId: loader } } };
+          if (method === 'Runtime.enable') announce((...event) => pages.event(...event), { tabId: 1 }, { frame: { id: 'main-frame', url: 'https://example.test/' } });
           if (method === 'Accessibility.getFullAXTree') return { nodes: [{ role: { value: 'button' }, name: { value: 'Save' }, backendDOMNodeId: 50 }] };
           if (method === 'DOM.resolveNode') return { object: { objectId: 'node-50' } };
           if (method === 'Runtime.evaluate') return { result: { value: { ready: 'complete', url: 'https://example.test/' } } };
@@ -239,7 +275,8 @@ describe('page observations and stale references', () => {
         })
       }
     };
-    return { chrome, pages: new PageAdapter(chrome), commands, changeLoader() { loader = 'loader-2'; } };
+    const pages = new PageAdapter(chrome);
+    return { chrome, pages, commands, changeLoader() { loader = 'loader-2'; } };
   }
   it('collects diagnostics only during attachment and reads them while a dialog is open', async () => {
     const f = pageFixture(); await f.pages.execute(1, 'page.snapshot', {});

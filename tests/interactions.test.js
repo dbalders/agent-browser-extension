@@ -10,7 +10,7 @@ function fixture() {
       return {};
     }),
     pointerTarget: vi.fn(async (_id, args) => args.ref === 'from' ? { x: 50, y: 50 } : { x: 100, y: 100 }),
-    call: vi.fn(), invalidate: vi.fn(),
+    call: vi.fn(), invoke: vi.fn(), hold: vi.fn(), invalidate: vi.fn(),
   };
   return { adapter, commands };
 }

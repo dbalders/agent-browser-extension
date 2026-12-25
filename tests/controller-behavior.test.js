@@ -48,3 +48,37 @@ it('splits owned tabs before regrouping when a released group member belongs to 
   expect(tabs.get(second.tabId).groupId).not.toBe(first.groupId);
   expect(groups.get(tabs.get(second.tabId).groupId)).toMatchObject({ title: 'First task only', color: 'purple', collapsed: false });
 });
+
+it('supports immediate session.stop for addressed, targeted, or all sessions and retains stopped tombstones without blocking new sessions', async () => {
+  const tabs = new Map();
+  const chrome = {
+    tabs: { query: async () => [...tabs.values()], remove: async () => {} },
+    tabGroups: {},
+  };
+  const controller = new BrowserController(chrome, { detach: async () => {} });
+  const run = (sessionId, operation, args = {}) => controller.execute({ type: 'command', id: 'cmd', sessionId, operation, args });
+
+  await run('s1', 'session.start', { name: 'One' });
+  await run('s2', 'session.start', { name: 'Two' });
+  await expect(run('s1', 'session.stop', { all: true, sessionId: 's1' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  await expect(run('s1', 'session.stop', { sessionId: '__proto__' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+
+  // Defaults to stopping the addressed sessionId only.
+  await expect(run('s1', 'session.stop', {})).resolves.toEqual({ stopped: true });
+  expect(controller.state.sessions.s1.stopped).toBe(true);
+  expect(controller.state.sessions.s2.stopped).toBeFalsy();
+
+  // Explicit all: true stops remaining active sessions.
+  await expect(run('control', 'session.stop', { all: true })).resolves.toEqual({ stopped: true });
+  expect(controller.state.sessions.s2.stopped).toBe(true);
+
+  // Stopped tombstones are never silently forgotten even past 256 stops, while new sessions still start.
+  for (let i = 0; i < 260; i++) {
+    const id = `stopped-${i}`;
+    await run(id, 'session.start', { name: `Task ${i}` });
+    await run(id, 'session.stop', {});
+  }
+  await expect(run('fresh-after-260', 'session.start', { name: 'Fresh' })).resolves.toMatchObject({ sessionId: 'fresh-after-260' });
+  expect(controller.state.sessions['stopped-0']?.stopped).toBe(true);
+  await expect(run('stopped-0', 'session.start', { name: 'Retry' })).rejects.toMatchObject({ code: 'SESSION_STOPPED' });
+});

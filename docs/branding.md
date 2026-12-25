@@ -10,6 +10,12 @@ The upstream project is `agent-browser-extension`, maintained by David Baldersto
 | `BROWSER_ICON_PATH` | Extension and screen logo. Path to a valid 128×128 PNG under 1 MB; relative paths resolve from the build command's working directory. | Pocket agent icons |
 | `BROWSER_BRAND_COLOR` | Buttons, checkbox accent and toolbar badge. A six-digit hex color. | `#b94b16` |
 | `BROWSER_PRIVACY_URL` | Privacy link in the popup and connection page. An absolute HTTPS URL without embedded credentials. | Upstream privacy document |
+| `BROWSER_DEFAULT_PORT` | Default local bridge port in `build-config.js` and the manual connection form. Integer between `1024` and `65535`. | `43187` |
+| `BROWSER_APPROVAL_APP` | Companion app that manages all task and website permissions. Requires a compatible desktop bridge. | Empty, use local controls |
+| `BROWSER_NATIVE_HOST_NAME` | Optional Chrome Native Messaging host name (`a-z`, `0-9`, `_`, `.`). Adds the `nativeMessaging` permission and enables automatic pairing with a companion desktop app. See [native-pairing.md](native-pairing.md). | Unset |
+| `BROWSER_MANIFEST_KEY` | Optional base64-encoded DER SPKI public key written to `manifest.key` for a deterministic unpacked development extension ID. Rejected when `BROWSER_PACKAGE_TARGET=store`. | Unset |
+| `BROWSER_EXTENSION_VERSION` | Optional Chrome extension version override (`1` to `4` dot-separated integers `0`–`65535`). | `extension/manifest.json` version |
+| `BROWSER_PACKAGE_TARGET` | `unpacked` (default) or `store`. `store` rejects `BROWSER_MANIFEST_KEY` and strips any `key` from the packaged manifest. | `unpacked` |
 
 Only name and logo are needed for a basic rebrand. Color and privacy link can be supplied for the publisher's deployment. The build preserves the upstream privacy URL when only a name is changed.
 
@@ -69,6 +75,14 @@ The upstream source-archive allowlist covers the upstream source and reviewed Po
 Unset the four branding environment variables, then run `npm run build`. The clean build restores Pocket agent and removes the previous custom logo. The one-command macOS/Linux example scopes its variables to that invocation; in PowerShell they remain set until removed:
 
 ```powershell
-Remove-Item Env:BROWSER_DISPLAY_NAME, Env:BROWSER_ICON_PATH, Env:BROWSER_BRAND_COLOR, Env:BROWSER_PRIVACY_URL -ErrorAction SilentlyContinue
+Remove-Item Env:BROWSER_DISPLAY_NAME, Env:BROWSER_ICON_PATH, Env:BROWSER_BRAND_COLOR, Env:BROWSER_PRIVACY_URL, Env:BROWSER_DEFAULT_PORT, Env:BROWSER_NATIVE_HOST_NAME, Env:BROWSER_MANIFEST_KEY, Env:BROWSER_EXTENSION_VERSION, Env:BROWSER_PACKAGE_TARGET -ErrorAction SilentlyContinue
 npm run build
 ```
+
+## Desktop-managed approvals
+
+Set BROWSER_APPROVAL_APP only when the companion implements the desktop approval protocol. This removes task and permission controls from both extension pages and rejects local permission messages. The standalone bridge uses the default local UI.
+
+The companion and extension exchange a fresh challenge using the native ticket or manual pairing code. Both sides verify possession before the desktop receives website state. The desktop must keep host.access frames separate from browser commands and expose decisions only to its trusted user interface. Never forward a tool payload as a control frame.
+
+The extension enforces exact origins and separate debugging access. Permission requests have single-use IDs. The first website check may wait up to 45 seconds before dispatch. Late redirects and frame checks can require explicit inspection and retry. Ending a task or disconnecting drops pending requests and temporary grants. Saved choices remain in the Chrome profile under a separate storage key.

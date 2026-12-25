@@ -37,7 +37,8 @@ export function trustedAccessSender(sender, runtime) {
 }
 
 export class WebsiteAccess {
-  constructor({ save = async () => {}, onRevoke = () => {} } = {}) {
+  constructor({ approvalApp = '', save = async () => {}, onRevoke = () => {} } = {}) {
+    this.approvalApp = approvalApp;
     this.save = save; this.onRevoke = onRevoke;
     this.policy = emptyPolicy(); this.once = new Map(); this.pending = new Map();
     this.tail = Promise.resolve(); this.warning = ''; this.revision = 0;
@@ -64,6 +65,11 @@ export class WebsiteAccess {
     }
   }
 
+  canRememberDebug(origin) {
+    const ordinary = this.policy.sites[origin]?.ordinary;
+    return ordinary === 'allow' || (ordinary === undefined && this.policy.allowAll);
+  }
+
   decision(origin, id, kind) {
     const site = this.policy.sites[origin];
     if (site?.ordinary === 'block' || site?.[kind] === 'block') return 'block';
@@ -85,13 +91,21 @@ export class WebsiteAccess {
     const ordinary = this.decision(origin, id, 'ordinary');
     const required = ordinary === 'allow' ? kind : 'ordinary';
     const decision = required === 'ordinary' ? ordinary : this.decision(origin, id, kind);
-    if (decision === 'block') fail('SITE_BLOCKED', `${origin} is blocked for ${required === 'debug' ? 'debugging' : 'browser access'}. Only the user can change this in the extension.`);
+    if (decision === 'block') fail('SITE_BLOCKED', `${origin} is blocked for ${required === 'debug' ? 'debugging' : 'browser access'}. Only the user can change this in ${this.approvalApp || 'the extension'}.`);
     if (decision === 'allow') return origin;
     const key = JSON.stringify([id, origin, required]);
     if (!this.pending.has(key) && this.pending.size < MAX_PENDING) this.pending.set(key, {
+      ...(this.approvalApp ? { requestId: crypto.randomUUID() } : {}),
       origin, sessionId: id, capability: required,
       taskName: typeof taskName === 'string' ? taskName.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 80) || 'Browser task' : 'Browser task',
     });
+    if (this.approvalApp) {
+      const request = this.pending.get(key);
+      if (!request) fail('ACCESS_LIMIT', 'Too many pending website requests.');
+      const error = new BrowserFault('SITE_ACCESS_REQUIRED', origin + ' needs approval in ' + this.approvalApp + '. After approval, retry opening or claiming a tab only if no tab was opened or claimed. Inspect an existing task tab before retrying an action.');
+      error.request = request;
+      throw error;
+    }
     fail('SITE_ACCESS_REQUIRED', `${origin} needs user approval for ${required === 'debug' ? 'debugging' : 'browser access'} in the extension. Approval does not replay this action; inspect the page before deciding whether to try again. Finishing the task removes its pending request. After finishing, direct the user to the extension settings: enter this origin in Website origin and choose Always allow${required === 'debug' ? ', then Allow debugging for the saved site' : ''}, then ask the agent to retry. Do not say the request is still waiting after finishing.`);
   }
 
@@ -101,7 +115,8 @@ export class WebsiteAccess {
     return {
       version: 1, allowAll: this.policy.allowAll, revision: this.revision, warning: this.warning,
       sites: Object.entries(this.policy.sites).sort(([a], [b]) => a.localeCompare(b)).map(([origin, decisions]) => ({ origin, ordinary: decisions.ordinary ?? 'ask', debug: decisions.debug ?? 'ask' })),
-      once, pending: [...this.pending.values()].map(item => ({ ...item })),
+      once, pending: [...this.pending.values()].map(item =>
+        this.approvalApp && item.capability === 'debug' ? { ...item, canRemember: this.canRememberDebug(item.origin) } : { ...item }),
     };
   }
 
@@ -157,7 +172,7 @@ export class WebsiteAccess {
     for (const [key, request] of this.pending) if (request.origin === origin && (id === undefined || request.sessionId === id) && (kind === 'ordinary' || request.capability === kind)) this.pending.delete(key);
   }
 
-  grant({ origin: value, sessionId: id, capability: kind = 'ordinary', scope } = {}) {
+  grant({ requestId, origin: value, sessionId: id, capability: kind = 'ordinary', scope } = {}) {
     const origin = siteOrigin(value, true); capability(kind);
     if (!['once', 'always'].includes(scope)) fail('INVALID_ARGUMENT', 'Access scope must be once or always.');
     if (scope === 'once') sessionId(id);
@@ -169,7 +184,8 @@ export class WebsiteAccess {
     }
     return this.serialize(async () => {
       this.assertGrantCurrent(restrictionRevision, scope === 'once' ? id : undefined, generation);
-      if (kind === 'debug' && (scope === 'once' ? this.decision(origin, id, 'ordinary') !== 'allow' : this.policy.sites[origin]?.ordinary !== 'allow' && !(this.policy.allowAll && this.policy.sites[origin]?.ordinary === undefined))) fail('SITE_ACCESS_REQUIRED', 'Allow ordinary website access before enabling debugging.');
+      if (requestId && this.pending.get(JSON.stringify([id, origin, kind]))?.requestId !== requestId) fail('ACCESS_CHANGED', 'The request is no longer active.');
+      if (kind === 'debug' && (scope === 'once' ? this.decision(origin, id, 'ordinary') !== 'allow' : !this.canRememberDebug(origin))) fail('SITE_ACCESS_REQUIRED', 'Allow ordinary website access before enabling debugging.');
       if (scope === 'once') {
         if (this.policy.sites[origin]?.ordinary === 'block' || this.policy.sites[origin]?.[kind] === 'block') fail('SITE_BLOCKED', 'Remove the saved block before granting temporary access.');
         let count = 0; for (const sites of this.once.values()) for (const kinds of sites.values()) count += kinds.size;
@@ -185,8 +201,19 @@ export class WebsiteAccess {
 
   restrict(value, kind, decision) {
     const origin = siteOrigin(value, true); capability(kind);
-    const next = this.nextSite(origin); next.sites[origin][kind] = decision;
-    if (kind === 'ordinary') next.sites[origin].debug = 'ask';
+    // Asking is the default. Only record it where it overrides something, so
+    // that a full list can never prevent withdrawing access.
+    const full = !Object.hasOwn(this.policy.sites, origin) && Object.keys(this.policy.sites).length >= MAX_SITES;
+    const implied = decision === 'ask' && full && (kind === 'debug' || !this.policy.allowAll);
+    const next = implied ? clone(this.policy) : this.nextSite(origin);
+    if (!implied) {
+      const site = next.sites[origin]; site[kind] = decision;
+      if (kind === 'ordinary') site.debug = 'ask';
+      if (site.ordinary === undefined && site.debug === 'ask') delete next.sites[origin];
+    }
+    return this.applyRestriction(origin, kind, next);
+  }
+  applyRestriction(origin, kind, next) {
     this.removeTransient(origin, kind);
     const revoked = this.beginRestriction(next, { origin, capability: kind });
     return this.serialize(async () => {
@@ -195,6 +222,14 @@ export class WebsiteAccess {
       await this.persist(this.policy, true, undefined, revoked);
       return this.snapshot();
     });
+  }
+  // Remove a saved decision entirely. Revoke keeps an "ask first" entry, which
+  // still applies after all websites are allowed.
+  forget(value) {
+    const origin = siteOrigin(value, true); const site = this.policy.sites[origin];
+    if (this.policy.allowAll && ['ask', 'block'].includes(site?.ordinary)) fail('ACCESS_CHANGED', 'Removing this entry would allow the website, because all websites are allowed. Turn that off first.');
+    const next = clone(this.policy); delete next.sites[origin];
+    return this.applyRestriction(origin, 'ordinary', next);
   }
   block(origin, kind = 'ordinary') { return this.restrict(origin, kind, 'block'); }
   revoke(origin, kind = 'ordinary') { return this.restrict(origin, kind, 'ask'); }

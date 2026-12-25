@@ -260,7 +260,8 @@ describe('agent-action popup ownership', () => {
     await pages.sendInput(1, 'Input.dispatchMouseEvent', { type: 'mouseMoved' });
     expect(pages.beforeMutation).not.toHaveBeenCalled();
     pages.dialogs.set(1, { type: 'alert' });
-    await expect(pages.sendInput(1, 'Input.dispatchMouseEvent', { type: 'mousePressed' })).rejects.toMatchObject({ code: 'DIALOG_OPEN' });
+    expect(await pages.sendInput(1, 'Input.dispatchMouseEvent', { type: 'mousePressed' })).toMatchObject({ undelivered: true, dialog: { type: 'alert' } });
+    expect(chrome.debugger.sendCommand).toHaveBeenCalledTimes(2);
     expect(pages.beforeMutation).not.toHaveBeenCalled(); pages.dialogs.clear();
     await pages.sendInput(1, 'Input.dispatchMouseEvent', { type: 'mousePressed' });
     await pages.sendInput(1, 'Input.dispatchKeyEvent', { type: 'rawKeyDown' });
