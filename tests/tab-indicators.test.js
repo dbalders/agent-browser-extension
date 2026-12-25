@@ -30,6 +30,16 @@ describe('tab title indicator document lifecycle', () => {
     f.update('🤖 '); f.document.title = 'New title before observer'; f.update(null);
     expect(f.document.title).toBe('New title before observer');
   });
+  it('keeps an emoji that a site puts in a new title while the marker is shown', () => {
+    vi.useFakeTimers(); const f = documentFixture(); f.update('🤖 ');
+    f.mutate('🤖 Robot site'); expect(f.document.title).toBe('🤖 🤖 Robot site'); f.update('🤖🧪 ');
+    f.mutate('🤖🧪 Robot tests'); f.update(null); expect(f.document.title).toBe('🤖🧪 Robot tests');
+  });
+  it('restores an empty title, which Chrome reports without its spaces', () => {
+    vi.useFakeTimers(); const f = documentFixture(''); let stored = '';
+    Object.defineProperty(f.document, 'title', { get: () => stored.trim(), set: value => { stored = value; } });
+    f.update('🤖 '); f.flush(); f.flush(); expect(f.document.title).toBe('🤖'); f.update('🤖🔎 '); expect(f.document.title).toBe('🤖🔎'); f.update(null); expect(f.document.title).toBe('');
+  });
   it('handles a site appending to the current title without preserving our prefix on release', () => {
     vi.useFakeTimers(); const f = documentFixture(); f.update('🤖 ');
     f.mutate(f.document.title + ' - Saved'); f.update('🤖🧪 ');
@@ -76,6 +86,13 @@ describe('tab indicator ownership and cancellation', () => {
     expect(f.controller.state.tabs[1].sessionId).toBe('one');
     await f.controller.stop('one'); f.pages.setActivity.mockClear(); await f.controller.refreshIndicators();
     expect(f.pages.setActivity).not.toHaveBeenCalled(); expect(f.pages.detach).toHaveBeenCalled();
+  });
+  it('names its own document when cleaning up, so it cannot run in a later page', async () => {
+    const sendCommand = vi.fn(async () => ({}));
+    const rawSend = vi.fn(async (_target, method) => method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main' } } } : method === 'Page.createIsolatedWorld' ? { executionContextId: 3 } : { result: { value: true } });
+    const adapter = { attach: async () => {}, rawSend, frames: { tabs: new Map(), createdWorld: async () => ({ uniqueId: 'unique-3' }) }, chrome: { debugger: { sendCommand } } };
+    const indicators = new TabIndicators(adapter); await indicators.set(1, 'active', () => {}); await indicators.clear(1);
+    for (const args of [rawSend.mock.lastCall[2], sendCommand.mock.lastCall[2]]) { expect(args.uniqueContextId).toBe('unique-3'); expect(args).not.toHaveProperty('contextId'); }
   });
   it('does not install an indicator when detachment races debugger attachment', async () => {
     let resume; const attach = new Promise(resolve => { resume = resolve; });
