@@ -145,7 +145,8 @@ try {
   const client = new BrowserClient(bridge);
   const deviceScale = Number(process.env.SMOKE_DEVICE_SCALE || 1);
   context = await chromium.launchPersistentContext(join(root, 'profile'), {
-    channel: 'chromium', headless: true, viewport: null,
+    // Follow the computer's own theme, so that a reset restores the same value.
+    channel: 'chromium', headless: true, viewport: null, colorScheme: null,
     ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE } : {}),
     args: [`--disable-extensions-except=${resolve('dist/extension')}`, `--load-extension=${resolve('dist/extension')}`, `--force-device-scale-factor=${deviceScale}`, `--window-size=${1280 * deviceScale},${900 * deviceScale}`],
     acceptDownloads: true,

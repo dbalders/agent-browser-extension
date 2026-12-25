@@ -20,6 +20,7 @@
     "check": "tsc --noEmit",
     "test": "vitest run",
     "test:browser": "npm run build && node scripts/browser-smoke.mjs",
+    "test:hostile": "npm run build && node scripts/browser-hostile.mjs",
     "benchmark": "node scripts/benchmark-serve.mjs",
     "dev": "tsx src/cli.ts serve",
     "mcp": "tsx src/cli.ts mcp",

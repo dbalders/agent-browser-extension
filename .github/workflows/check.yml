@@ -50,6 +50,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
+      - run: npm run test:hostile
       - run: npm run package:source
       - name: Verify the source archive in a clean directory
         shell: bash

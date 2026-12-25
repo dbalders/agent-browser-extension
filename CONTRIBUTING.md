@@ -13,6 +13,7 @@ npm run build
 npm run check:release
 npx playwright install chromium
 npm run test:browser
+npm run test:hostile
 ```
 
 The browser smoke creates a disposable profile and local web fixtures. It must never attach to a developer's personal browser. Use `CHROME_EXECUTABLE` only for a separate Chrome for Testing executable; the profile remains temporary. On Linux, install browser system dependencies with `npx playwright install --with-deps chromium`.

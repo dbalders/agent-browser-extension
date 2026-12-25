@@ -18,6 +18,7 @@ npm run build
 npm run check:release
 npx playwright install chromium
 npm run test:browser
+npm run test:hostile
 npm run package:source
 ```
 
