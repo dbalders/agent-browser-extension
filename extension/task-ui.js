@@ -77,6 +77,7 @@ export function installTaskUi($, perform) {
       if (site.ordinary !== 'ask' || site.debug !== 'ask') actions.append(actionButton('Revoke access', { type: 'access.revoke', origin: site.origin }, 'danger'));
       if (site.ordinary === 'allow' && site.debug !== 'allow') actions.append(actionButton('Allow debugging', { type: 'access.grant', origin: site.origin, scope: 'always', capability: 'debug' }));
       if (site.debug === 'allow') actions.append(actionButton('Revoke debugging', { type: 'access.revoke', origin: site.origin, capability: 'debug' }, 'danger'));
+      actions.append(actionButton('Remove from list', { type: 'access.forget', origin: site.origin }));
       $('saved-sites').append(card);
     }
     const temporary = new Map();

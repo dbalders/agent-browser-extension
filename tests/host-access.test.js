@@ -55,6 +55,10 @@ describe('paired desktop approvals', () => {
     await decide('once'); await temporary;
   });
 
+  it('removes a saved site from the desktop', async () => {
+    const { access, host } = setup(); await access.grant({ origin: 'https://saved.test', scope: 'always' });
+    await host.change({ action: 'forget', origin: 'https://saved.test' }); expect(access.snapshot().sites).toEqual([]);
+  });
   it('shares one prompt, respects saved blocks, and allows revoking a saved grant', async () => {
     const { access, host, messages, wait, decide } = setup();
     const first = wait(), second = wait();

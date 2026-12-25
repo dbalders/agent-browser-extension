@@ -222,6 +222,29 @@ describe('website origin permissions', () => {
 
 describe('trusted extension UI senders', () => {
   const runtime = { id: 'a'.repeat(32), getURL: file => `chrome-extension://${'a'.repeat(32)}/${file}` };
+  it('removes a saved decision, so a full list can always be cleaned up', async () => {
+    const { access, save, onRevoke } = fixture();
+    const sites = Object.fromEntries(Array.from({ length: 500 }, (_, index) => [`https://site-${index}.test`, { ordinary: 'allow' }]));
+    access.restore({ version: 1, allowAll: false, sites });
+    expect(() => access.block('https://new.test')).toThrow(expect.objectContaining({ code: 'ACCESS_LIMIT' }));
+    // Withdrawing a temporary grant must work even then.
+    await access.grant({ origin: 'https://new.test', sessionId: 'task-1', scope: 'once' }); await access.revoke('https://new.test');
+    expect(access.allows('https://new.test', 'task-1')).toBe(false); expect(access.snapshot().sites).toHaveLength(500);
+    await access.forget('https://site-7.test');
+    expect(access.allows('https://site-7.test', 'task-1')).toBe(false); expect(onRevoke).toHaveBeenLastCalledWith({ origin: 'https://site-7.test', capability: 'ordinary' });
+    expect(save.mock.lastCall[0].sites).not.toHaveProperty(['https://site-7.test']);
+    await access.block('https://new.test'); expect(access.snapshot().sites).toHaveLength(500);
+  });
+
+  it('keeps blocks and revoked sites while all websites are allowed', async () => {
+    const { access } = fixture(); await access.block('https://blocked.test'); await grant(access); await access.revoke('https://example.test'); await access.setAllowAll(true);
+    for (const origin of ['https://blocked.test', 'https://example.test']) {
+      expect(() => access.forget(origin)).toThrow(expect.objectContaining({ code: 'ACCESS_CHANGED' })); expect(access.allows(origin, 'task-1')).toBe(false);
+    }
+    await access.setAllowAll(false); await access.forget('https://blocked.test');
+    expect(access.decision('https://blocked.test', 'task-1', 'ordinary')).toBe('ask');
+  });
+
   it('accepts only known top-level popup and options documents from this extension', () => {
     for (const page of ['popup.html', 'options.html']) expect(trustedAccessSender({ id: runtime.id, url: runtime.getURL(page), frameId: 0 }, runtime)).toBe(true);
     expect(trustedAccessSender({ id: runtime.id, url: runtime.getURL('popup.html') }, runtime)).toBe(true);
